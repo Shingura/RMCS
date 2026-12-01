@@ -87,6 +87,10 @@ public:
 
         register_input("/auto_mine/pillar_pose", pillar_pose_, false);
 
+        register_input("/energy_trace/status", energy_trace_status_, false);
+        register_input("/energy_trace/is_pose_valid", energy_trace_pose_valid_, false);
+        register_input("/energy_trace/pose", energy_trace_pose_, false);
+
         log_dog_.reset(1000);
 
         // Compose every recipe once without runtime targets so unknown blocks and unbound
@@ -185,7 +189,7 @@ private:
     using MtcRecipes = std::unordered_map<rmcs_msgs::ArmMode, MtcRecipe>;
 
     // Automatic modes without an entry submit nothing.
-    static MtcRecipes make_mtc_recipes() {
+    MtcRecipes make_mtc_recipes() {
         using rmcs_msgs::ArmMode;
         return {
             {ArmMode::Auto_Extract_LF,
@@ -220,6 +224,13 @@ private:
              MtcRecipe{
                  .blocks = {"current_start", "store_right_back", "store", "auto_walk"},
                  .bindings = {{"unit", "energy_unit_right_back"}}}},
+            {ArmMode::Auto_Mining,
+             MtcRecipe{
+                 .blocks = {"current_start", "energy_trace_pickup", "auto_walk"},
+                 .targets =
+                     [this]() -> MTC::StageTargetOverrides {
+                         return {{"energy_trace_pre_grasp", snapshotted_pre_grasp_pose_}};
+                     }}},
             {ArmMode::Auto_Walk, MtcRecipe{.blocks = {"current_start", "auto_walk"}}},
             {ArmMode::Calibration, MtcRecipe{.blocks = {"current_start", "test"}}},
             // {ArmMode::Auto_Up_Two_Stairs, MtcRecipe{.blocks = {"current_start",
@@ -240,6 +251,71 @@ private:
 
     void set_gripper_mode(rmcs_msgs::GripperMode mode) { gripper_mode_ = mode; }
     rmcs_msgs::GripperMode get_gripper_mode() const { return gripper_mode_; }
+
+    static std::optional<geometry_msgs::msg::PoseStamped>
+        compute_energy_unit_pre_grasp(const Eigen::Isometry3d& energy_unit_pose) {
+        if (!energy_unit_pose.matrix().allFinite() || energy_unit_pose.linear().col(2).norm() < 1e-6)
+            return std::nullopt;
+        constexpr double kPreGraspBackoff = 0.10;
+        const Eigen::Vector3d center = energy_unit_pose.translation();
+        const Eigen::Vector3d axis = energy_unit_pose.linear().col(2).normalized();
+        Eigen::Vector3d radial = {center.x(), center.y(), 0.0};
+        radial =
+            radial.norm() < 1e-3 ? Eigen::Vector3d::UnitX() : Eigen::Vector3d{radial.normalized()};
+
+        Eigen::Vector3d z6 = -radial - (-radial).dot(axis) * axis;
+        if (z6.norm() < 1e-6)
+            z6 = Eigen::Vector3d::UnitZ() - Eigen::Vector3d::UnitZ().dot(axis) * axis;
+        if (z6.norm() < 1e-6)
+            z6 = -Eigen::Vector3d::UnitX() - (-Eigen::Vector3d::UnitX()).dot(axis) * axis;
+        if (z6.norm() < 1e-6)
+            return std::nullopt;
+        z6.normalize();
+
+        Eigen::Matrix3d rotation;
+        rotation.col(0) = axis;
+        rotation.col(1) = z6.cross(axis).normalized();
+        rotation.col(2) = z6;
+
+        const Eigen::Vector3d pre_position = center + kPreGraspBackoff * z6;
+        const Eigen::Quaterniond orientation(rotation);
+        geometry_msgs::msg::PoseStamped pose;
+        pose.header.frame_id = "base_link";
+        pose.pose.position.x = pre_position.x();
+        pose.pose.position.y = pre_position.y();
+        pose.pose.position.z = pre_position.z();
+        pose.pose.orientation.x = orientation.x();
+        pose.pose.orientation.y = orientation.y();
+        pose.pose.orientation.z = orientation.z();
+        pose.pose.orientation.w = orientation.w();
+        return pose;
+    }
+
+    static constexpr int kEnergyTraceStatusReady = 2;
+    static constexpr int kEnergyTraceStatusFailed = 3;
+
+    void trigger_energy_trace_pickup() {
+        energy_trace_pickup_triggered_ = true;
+        if (!*energy_trace_pose_valid_) {
+            RCLCPP_WARN(
+                get_logger(), "Energy trace pickup skipped: /energy_trace/is_pose_valid is false");
+            return;
+        }
+        const auto pre_grasp = compute_energy_unit_pre_grasp(*energy_trace_pose_);
+        if (!pre_grasp) {
+            RCLCPP_WARN(get_logger(), "Energy trace pickup skipped: invalid /energy_trace/pose");
+            return;
+        }
+        snapshotted_pre_grasp_pose_ = *pre_grasp;
+        const Eigen::Vector3d target = energy_trace_pose_->translation();
+        RCLCPP_INFO(
+            get_logger(),
+            "Energy trace pickup triggered: unit=[%.3f, %.3f, %.3f] pre_grasp=[%.3f, %.3f, %.3f]",
+            target.x(), target.y(), target.z(), snapshotted_pre_grasp_pose_.pose.position.x,
+            snapshotted_pre_grasp_pose_.pose.position.y,
+            snapshotted_pre_grasp_pose_.pose.position.z);
+        set_arm_mode(rmcs_msgs::ArmMode::Auto_Mining);
+    }
 
     void mode_selection() {
         auto switch_right = *switch_right_;
@@ -385,6 +461,38 @@ private:
             }
             if (mouse.right && !last_mouse_.right) {
                 image_pitch_theta1_offset_ -= 0.08;
+            }
+        } else if (switch_left == Switch::UP && switch_right == Switch::DOWN) {
+            const bool inputs_ready = energy_trace_status_.ready()
+                                   && energy_trace_pose_valid_.ready()
+                                   && energy_trace_pose_.ready();
+            if (last_switch_left_ != Switch::UP || last_switch_right_ != Switch::DOWN) {
+                set_arm_mode(rmcs_msgs::ArmMode::None, false);
+                if (!inputs_ready) {
+                    RCLCPP_WARN(
+                        get_logger(),
+                        "Energy trace pickup unavailable: /energy_trace inputs are not connected");
+                    energy_trace_pickup_triggered_ = true;
+                    energy_trace_wait_for_reinit_ = false;
+                } else {
+                    energy_trace_pickup_triggered_ = false;
+                    const int status = *energy_trace_status_;
+                    energy_trace_wait_for_reinit_ =
+                        status == kEnergyTraceStatusReady || status == kEnergyTraceStatusFailed;
+                }
+            } else if (!energy_trace_pickup_triggered_ && inputs_ready) {
+                const int status = *energy_trace_status_;
+                if (energy_trace_wait_for_reinit_) {
+                    if (status != kEnergyTraceStatusReady && status != kEnergyTraceStatusFailed)
+                        energy_trace_wait_for_reinit_ = false;
+                } else if (status == kEnergyTraceStatusReady) {
+                    trigger_energy_trace_pickup();
+                } else if (status == kEnergyTraceStatusFailed) {
+                    RCLCPP_WARN(
+                        get_logger(),
+                        "Energy trace pickup skipped: visual initialization failed");
+                    energy_trace_pickup_triggered_ = true;
+                }
             }
         } else {
             set_arm_mode(rmcs_msgs::ArmMode::None, false);
@@ -875,6 +983,8 @@ private:
         last_keyboard_ = *keyboard_;
         last_mouse_ = *mouse_;
         custom_joint_filter_.reset();
+        energy_trace_pickup_triggered_ = false;
+        energy_trace_wait_for_reinit_ = false;
         set_arm_mode(rmcs_msgs::ArmMode::None, false);
         set_gripper_mode(rmcs_msgs::GripperMode::None);
     }
@@ -939,6 +1049,12 @@ private:
     filter::LowPassFilter<6> custom_joint_filter_;
 
     InputInterface<std::array<double, 6>> pillar_pose_;
+    InputInterface<int> energy_trace_status_;
+    InputInterface<bool> energy_trace_pose_valid_;
+    InputInterface<Eigen::Isometry3d> energy_trace_pose_;
+    geometry_msgs::msg::PoseStamped snapshotted_pre_grasp_pose_{};
+    bool energy_trace_pickup_triggered_ = false;
+    bool energy_trace_wait_for_reinit_ = false;
     rmcs_utility::TickTimer log_dog_;
 };
 

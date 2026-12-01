@@ -480,6 +480,61 @@ inline auto make_mtc_parameter_map() {
                      Step::makeForbidCollisions("unit"),
 
                  }}}},
+        {"energy_trace_pickup",
+         {ContainerConfig{
+             .name = "energy_trace_pickup",
+             .type = ContainerType::Serial,
+             .children =
+                 {
+                     Step::makeOpenGripper("energy_trace_open_gripper"),
+                     Step::makeMoveTo(
+                         "energy_trace_pre_grasp",
+                         MoveToConfig{
+                             .goal = makePoseGoal(PoseTarget{.frame_id = "base_link"}),
+                             .motion = {},
+                             .group = "alliance_arm",
+                             .ik_frame = "link_6",
+                             .use_ik_frame = true}),
+                     Step::makeMoveRelative(
+                         "energy_trace_approach",
+                         MoveRelativeConfig{
+                             .direction =
+                                 makeDirection(
+                                     DirectionTarget{
+                                         .frame_id = "link_6",
+                                         .dir_x = 0.0,
+                                         .dir_y = 0.0,
+                                         .dir_z = -1.0}),
+                             .min_distance = 0.09,
+                             .max_distance = 0.10,
+                             .motion =
+                                 {.solver = CartesianPathConfig{.step_size = 0.001},
+                                  .velocity_scaling = 0.3,
+                                  .acceleration_scaling = 0.1,
+                                  .timeout = 3.0},
+                             .group = "alliance_arm",
+                             .ik_frame = "link_6"}),
+                     Step::makeCloseGripper("energy_trace_close_gripper"),
+                     Step::makeMoveRelative(
+                         "energy_trace_retreat",
+                         MoveRelativeConfig{
+                             .direction =
+                                 makeDirection(
+                                     DirectionTarget{
+                                         .frame_id = "link_6",
+                                         .dir_x = 1.0,
+                                         .dir_y = 0.0,
+                                         .dir_z = 0.0}),
+                             .min_distance = 0.10,
+                             .max_distance = 0.12,
+                             .motion =
+                                 {.solver = CartesianPathConfig{.step_size = 0.002},
+                                  .velocity_scaling = 0.3,
+                                  .acceleration_scaling = 0.1,
+                                  .timeout = 6.0},
+                             .group = "alliance_arm",
+                             .ik_frame = "link_6"}),
+                 }}}},
 
     }; // namespace rmcs_core::controller::arm::MTC
 }
