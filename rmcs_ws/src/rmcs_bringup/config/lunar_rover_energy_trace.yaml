@@ -230,7 +230,9 @@ steering_wheel_controller:
 
 energy_trace:
   ros__parameters:
-    mode: "vision"
+    # 取矿方案选择：vision / depth
+    mode: "depth"
+    use_icp: false
     target_slots: [0]
     threads: 4
     camera_translation: [-0.44874, 0.0, 0.560]
