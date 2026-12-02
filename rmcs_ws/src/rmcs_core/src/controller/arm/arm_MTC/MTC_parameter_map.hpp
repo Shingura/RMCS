@@ -48,7 +48,8 @@ inline Dictionary::Block serial_block(std::string name, std::vector<NodeConfig> 
         .name = std::move(name), .type = ContainerType::Serial, .children = std::move(children)}};
 }
 
-inline StageConfig move_to_pose(std::string name, PoseTarget target, MotionConfig motion = MotionConfig{}) {
+inline StageConfig
+    move_to_pose(std::string name, PoseTarget target, MotionConfig motion = MotionConfig{}) {
     return Step::makeMoveTo(
         std::move(name), MoveToConfig{
                             .goal = makePoseGoal(std::move(target)),
@@ -94,7 +95,7 @@ inline StageConfig move_rotation(std::string name, RotationStep step) {
 
 } // namespace detail
 
-/* --- 动作字典表 --- */ 
+/* --- 动作字典表 --- */
 
 inline auto make_mtc_parameter_map() {
     using detail::move_linear;
@@ -127,7 +128,7 @@ inline auto make_mtc_parameter_map() {
             .yaw = -2.883,
         });
 
-    /* --- 四矿仓预设位姿 --- */ 
+    /* --- 四矿仓预设位姿 --- */
 
     // 左前预取矿
     entries["extra_left_front"] = pose_block(
@@ -428,7 +429,9 @@ inline auto make_mtc_parameter_map() {
         "energy_trace_pickup",
         {
             Step::makeOpenGripper("energy_trace_open_gripper"),
+            Step::makeForbidCollisions("energy_trace_forbid_hub_before_approach", "hub"),
             move_to_pose("energy_trace_pre_grasp", {.frame_id = "base_link"}),
+            Step::makeAllowCollisions("energy_trace_allow_hub_for_grasp", "hub"),
             move_linear(
                 "energy_trace_approach",
                 {
@@ -448,6 +451,7 @@ inline auto make_mtc_parameter_map() {
                     .step_size = 0.002,
                     .timeout = 6.0,
                 }),
+            Step::makeForbidCollisions("energy_trace_forbid_hub_after_retreat", "hub"),
         });
 
     return entries;

@@ -20,6 +20,8 @@
 #include <rclcpp/logging.hpp>
 #include <rclcpp/node.hpp>
 #include <rmcs_utility/tick_timer.hpp>
+#include <tf2/LinearMath/Matrix3x3.hpp>
+#include <tf2/LinearMath/Quaternion.hpp>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -90,6 +92,8 @@ public:
         register_input("/energy_trace/status", energy_trace_status_, false);
         register_input("/energy_trace/is_pose_valid", energy_trace_pose_valid_, false);
         register_input("/energy_trace/pose", energy_trace_pose_, false);
+        register_input("/energy_trace/is_hub_pose_valid", energy_trace_hub_pose_valid_, false);
+        register_input("/energy_trace/hub_pose", energy_trace_hub_pose_, false);
 
         log_dog_.reset(1000);
 
@@ -179,12 +183,20 @@ public:
     }
 
 private:
+    enum class HubSceneAction : std::uint8_t { Keep, Upsert, Remove };
+
+    struct HubSceneSync {
+        HubSceneAction action = HubSceneAction::Keep;
+        obstacle::Pose pose{};
+    };
+
     struct MtcRecipe {
         std::vector<std::string> blocks;
         MTC::ObjectBindings bindings{};
         // Evaluated on the control thread when the task is triggered, so it may read
         // controller state; the result is composed into the task on the worker.
         std::function<MTC::StageTargetOverrides()> targets{};
+        std::function<HubSceneSync()> hub_sync{};
     };
     using MtcRecipes = std::unordered_map<rmcs_msgs::ArmMode, MtcRecipe>;
 
@@ -231,6 +243,12 @@ private:
                  .targets =
                      [this]() -> MTC::StageTargetOverrides {
                          return {{"energy_trace_pre_grasp", snapshotted_pre_grasp_pose_}};
+                     },
+                 .hub_sync =
+                     [this]() -> HubSceneSync {
+                         if (snapshotted_hub_pose_)
+                             return {HubSceneAction::Upsert, *snapshotted_hub_pose_};
+                         return {HubSceneAction::Remove, {}};
                      }}},
             {ArmMode::Auto_Walk, MtcRecipe{.blocks = {"current_start", "auto_walk"}}},
             {ArmMode::Calibration, MtcRecipe{.blocks = {"current_start", "test"}}},
@@ -292,6 +310,16 @@ private:
         return pose;
     }
 
+    static std::optional<obstacle::Pose> to_obstacle_pose(const Eigen::Isometry3d& transform) {
+        if (!transform.matrix().allFinite())
+            return std::nullopt;
+        const Eigen::Vector3d t = transform.translation();
+        const Eigen::Quaterniond q(transform.linear());
+        double roll = 0.0, pitch = 0.0, yaw = 0.0;
+        tf2::Matrix3x3(tf2::Quaternion(q.x(), q.y(), q.z(), q.w())).getRPY(roll, pitch, yaw);
+        return obstacle::Pose{t.x(), t.y(), t.z(), roll, pitch, yaw};
+    }
+
     static constexpr int kEnergyTraceStatusReady = 2;
     static constexpr int kEnergyTraceStatusFailed = 3;
 
@@ -308,13 +336,31 @@ private:
             return;
         }
         snapshotted_pre_grasp_pose_ = *pre_grasp;
+        if (energy_trace_hub_pose_valid_.ready() && energy_trace_hub_pose_.ready()
+            && *energy_trace_hub_pose_valid_) {
+            snapshotted_hub_pose_ = to_obstacle_pose(*energy_trace_hub_pose_);
+        } else {
+            snapshotted_hub_pose_.reset();
+        }
         const Eigen::Vector3d target = energy_trace_pose_->translation();
-        RCLCPP_INFO(
-            get_logger(),
-            "Energy trace pickup triggered: unit=[%.3f, %.3f, %.3f] pre_grasp=[%.3f, %.3f, %.3f]",
-            target.x(), target.y(), target.z(), snapshotted_pre_grasp_pose_.pose.position.x,
-            snapshotted_pre_grasp_pose_.pose.position.y,
-            snapshotted_pre_grasp_pose_.pose.position.z);
+        if (snapshotted_hub_pose_) {
+            RCLCPP_INFO(
+                get_logger(),
+                "Energy trace pickup triggered: unit=[%.3f, %.3f, %.3f] "
+                "pre_grasp=[%.3f, %.3f, %.3f] hub=[%.3f, %.3f, %.3f]",
+                target.x(), target.y(), target.z(), snapshotted_pre_grasp_pose_.pose.position.x,
+                snapshotted_pre_grasp_pose_.pose.position.y,
+                snapshotted_pre_grasp_pose_.pose.position.z, snapshotted_hub_pose_->x,
+                snapshotted_hub_pose_->y, snapshotted_hub_pose_->z);
+        } else {
+            RCLCPP_INFO(
+                get_logger(),
+                "Energy trace pickup triggered: unit=[%.3f, %.3f, %.3f] "
+                "pre_grasp=[%.3f, %.3f, %.3f] hub=none",
+                target.x(), target.y(), target.z(), snapshotted_pre_grasp_pose_.pose.position.x,
+                snapshotted_pre_grasp_pose_.pose.position.y,
+                snapshotted_pre_grasp_pose_.pose.position.z);
+        }
         set_arm_mode(rmcs_msgs::ArmMode::Auto_Mining);
     }
 
@@ -525,6 +571,7 @@ private:
         std::uint64_t generation;
         const MtcRecipe* recipe; // Owned by mtc_recipes_, immutable after construction.
         MTC::StageTargetOverrides targets;
+        HubSceneSync hub_sync{};
     };
 
     void submit_mtc_task(const MtcRecipe& recipe) {
@@ -538,8 +585,11 @@ private:
                 return;
             }
         }
+        HubSceneSync hub_sync{};
+        if (recipe.hub_sync)
+            hub_sync = recipe.hub_sync();
         auto request = std::make_shared<TaskRequest>(
-            TaskRequest{++generation_counter_, &recipe, std::move(targets)});
+            TaskRequest{++generation_counter_, &recipe, std::move(targets), hub_sync});
         pending_task_.store(request, std::memory_order_release);
         requested_generation_.store(request->generation, std::memory_order_release);
     }
@@ -693,6 +743,8 @@ private:
             [this, &can_apply](const auto& action) {
                 using Operation = std::decay_t<decltype(action)>;
                 if constexpr (std::is_same_v<Operation, MTC::AllowCollisionsConfig>) {
+                    if (action.object == "hub" && !hub_obstacle_active_.load(std::memory_order_acquire))
+                        return true;
                     return obstacle_course_.set_collisions(
                         action.object, action.links, action.allow, can_apply);
                 } else if constexpr (std::is_same_v<Operation, MTC::ObjectCollisionsConfig>) {
@@ -743,6 +795,23 @@ private:
                 awaiting_plan = false;
             }
 
+            if (pending_hub_remove_.exchange(false, std::memory_order_acq_rel)
+                && hub_obstacle_active_.load(std::memory_order_acquire)
+                && !obstacle_course_.scene_uncertain()) {
+                try {
+                    if (obstacle_course_.set_operation(
+                            "hub", obstacle::CollisionObjectOperation::REMOVE)) {
+                        hub_obstacle_active_.store(false, std::memory_order_release);
+                    } else {
+                        RCLCPP_WARN(get_logger(), "Failed to remove hub obstacle from scene");
+                    }
+                } catch (const std::exception& error) {
+                    RCLCPP_WARN(
+                        get_logger(), "Failed to remove hub obstacle from scene: %s",
+                        error.what());
+                }
+            }
+
             if (request_is_current && generation != handled_generation) {
                 handled_generation = generation;
                 awaiting_plan = false;
@@ -752,6 +821,21 @@ private:
                     if (obstacle_course_.scene_uncertain())
                         throw std::runtime_error(
                             "global scene outcome is uncertain; restart/reconcile before planning");
+                    if (request->hub_sync.action == HubSceneAction::Upsert) {
+                        if (!obstacle_course_.set_pose(
+                                "hub", request->hub_sync.pose,
+                                obstacle::CollisionObjectOperation::ADD))
+                            throw std::runtime_error("failed to add hub obstacle to planning scene");
+                        hub_obstacle_active_.store(true, std::memory_order_release);
+                    } else if (
+                        request->hub_sync.action == HubSceneAction::Remove
+                        && hub_obstacle_active_.load(std::memory_order_acquire)) {
+                        if (!obstacle_course_.set_operation(
+                                "hub", obstacle::CollisionObjectOperation::REMOVE))
+                            throw std::runtime_error(
+                                "failed to remove hub obstacle from planning scene");
+                        hub_obstacle_active_.store(false, std::memory_order_release);
+                    }
                     submit_planning(request);
                 } catch (const std::exception& error) {
                     publish_failure(generation, error.what());
@@ -986,6 +1070,9 @@ private:
         custom_joint_filter_.reset();
         energy_trace_pickup_triggered_ = false;
         energy_trace_wait_for_reinit_ = false;
+        snapshotted_hub_pose_.reset();
+        if (hub_obstacle_active_.load(std::memory_order_acquire))
+            pending_hub_remove_.store(true, std::memory_order_release);
         set_arm_mode(rmcs_msgs::ArmMode::None, false);
         set_gripper_mode(rmcs_msgs::GripperMode::None);
     }
@@ -1053,7 +1140,12 @@ private:
     InputInterface<int> energy_trace_status_;
     InputInterface<bool> energy_trace_pose_valid_;
     InputInterface<Eigen::Isometry3d> energy_trace_pose_;
+    InputInterface<bool> energy_trace_hub_pose_valid_;
+    InputInterface<Eigen::Isometry3d> energy_trace_hub_pose_;
     geometry_msgs::msg::PoseStamped snapshotted_pre_grasp_pose_{};
+    std::optional<obstacle::Pose> snapshotted_hub_pose_;
+    std::atomic<bool> hub_obstacle_active_{false};
+    std::atomic<bool> pending_hub_remove_{false};
     bool energy_trace_pickup_triggered_ = false;
     bool energy_trace_wait_for_reinit_ = false;
     rmcs_utility::TickTimer log_dog_;
