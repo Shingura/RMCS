@@ -189,6 +189,7 @@ private:
     using MtcRecipes = std::unordered_map<rmcs_msgs::ArmMode, MtcRecipe>;
 
     // Automatic modes without an entry submit nothing.
+    // @shinzo: 可以理解为把 MTC_parameter_map.hpp 中定义好的「预制动作单元」拼接在一起，定义成为一个「动作序列」（所以 recipes 这个名字还挺形象的（
     MtcRecipes make_mtc_recipes() {
         using rmcs_msgs::ArmMode;
         return {
