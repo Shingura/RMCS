@@ -71,7 +71,7 @@ arm_controller:
 
 arm_solver:
   ros__parameters:
-    controller_list: [pid, gravity, friction]
+    controller_list: [pid, gravity_pinocchio, friction]
     joint_6_angle_kp: 120.00
     joint_6_angle_ki: 0.0
     joint_6_angle_kd: 0.04
