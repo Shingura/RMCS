@@ -6,4 +6,6 @@ rmcs_executor:
 
 energy_trace:
   ros__parameters:
+    mode: "depth"
+    target_slots: [0]
     threads: 4
