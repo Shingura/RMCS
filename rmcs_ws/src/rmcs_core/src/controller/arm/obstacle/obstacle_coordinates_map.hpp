@@ -22,6 +22,7 @@ public:
         add_pose(
             "pillar_compensation",
             {-0.01954, -0.057, -0.10918 + 0.06417 - 0.06417, std::numbers::pi, 0, 0});
+        add_pose("hub_compensation", {0, 0, 0, 0, 0, 0});
 
         add_pose(
             "energy_unit_left_front_store",

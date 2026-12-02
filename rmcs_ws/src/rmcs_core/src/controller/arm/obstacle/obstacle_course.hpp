@@ -94,13 +94,15 @@ public:
 
     bool scene_uncertain() const { return scene_uncertain_; }
 
-    bool set_operation(const std::string& id, CollisionObjectOperation operation) {
+    bool set_operation(
+        const std::string& id, CollisionObjectOperation operation,
+        const std::function<bool()>& can_apply = {}) {
         auto* obstacle = find_unattached(id);
         if (!obstacle)
             return false;
 
         obstacle->set_operation(operation);
-        return apply_world(*obstacle);
+        return apply_world(*obstacle, can_apply);
     }
 
     bool set_pose(const std::string& id, Pose pose) {
@@ -110,6 +112,18 @@ public:
 
         obstacle->set_pose(pose);
         return apply_world(*obstacle);
+    }
+
+    bool set_pose(
+        const std::string& id, Pose pose, CollisionObjectOperation operation,
+        const std::function<bool()>& can_apply = {}) {
+        auto* obstacle = find_unattached(id);
+        if (!obstacle)
+            return false;
+
+        obstacle->set_pose(pose);
+        obstacle->set_operation(operation);
+        return apply_world(*obstacle, can_apply);
     }
 
     // Blocking scene queries and application: call only from the non-RT ArmController worker.
