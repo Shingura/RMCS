@@ -11,6 +11,8 @@ response_adapters:
   - default_planning_response_adapters/AddTimeOptimalParameterization
   - default_planning_response_adapters/ValidateSolution
   - default_planning_response_adapters/DisplayMotionPath
+totg:
+  path_tolerance: 0.01
 planner_configs:
   APSConfigDefault:
     type: geometric::AnytimePathShortening
@@ -144,6 +146,7 @@ planner_configs:
     type: geometric::TrajOpt
 
 alliance_arm:
+  longest_valid_segment_fraction: 0.005
   planner_configs:
     - APSConfigDefault
     - SBLkConfigDefault

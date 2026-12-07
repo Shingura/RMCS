@@ -4,6 +4,7 @@
 #include "controller/arm/arm_MTC/MTC_step.hpp"
 
 #include <array>
+#include <cstdint>
 #include <numbers>
 #include <string>
 #include <utility>
@@ -48,15 +49,17 @@ inline Dictionary::Block serial_block(std::string name, std::vector<NodeConfig> 
         .name = std::move(name), .type = ContainerType::Serial, .children = std::move(children)}};
 }
 
-inline StageConfig
-    move_to_pose(std::string name, PoseTarget target, MotionConfig motion = MotionConfig{}) {
+inline StageConfig move_to_pose(
+    std::string name, PoseTarget target, MotionConfig motion = MotionConfig{},
+    std::uint32_t max_ik_solutions = 1) {
     return Step::makeMoveTo(
         std::move(name), MoveToConfig{
                             .goal = makePoseGoal(std::move(target)),
                             .motion = std::move(motion),
                             .group = kArmGroup,
                             .ik_frame = kIkFrame,
-                            .use_ik_frame = true});
+                            .use_ik_frame = true,
+                            .max_ik_solutions = max_ik_solutions});
 }
 
 inline Dictionary::Block pose_block(
@@ -430,14 +433,14 @@ inline auto make_mtc_parameter_map() {
         {
             Step::makeOpenGripper("energy_trace_open_gripper"),
             Step::makeForbidCollisions("energy_trace_forbid_hub_before_approach", "hub"),
-            move_to_pose("energy_trace_pre_grasp", {.frame_id = "base_link"}),
+            move_to_pose("energy_trace_pre_grasp", {.frame_id = "base_link"}, MotionConfig{}, 16),
             Step::makeAllowCollisions("energy_trace_allow_hub_for_grasp", "hub"),
             move_linear(
                 "energy_trace_approach",
                 {
                     .direction = {.frame_id = "link_6", .dir_x = 0.0, .dir_y = 0.0, .dir_z = -1.0},
-                    .min_distance = 0.12,
-                    .max_distance = 0.15,
+                    .min_distance = 0.115,
+                    .max_distance = 0.125,
                     .step_size = 0.001,
                     .timeout = 3.0,
                 }),

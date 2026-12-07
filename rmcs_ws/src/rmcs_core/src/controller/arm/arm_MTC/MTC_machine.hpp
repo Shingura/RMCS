@@ -12,8 +12,11 @@
 #include <moveit/task_constructor/solvers/cartesian_path.h>
 #include <moveit/task_constructor/solvers/joint_interpolation.h>
 #include <moveit/task_constructor/solvers/pipeline_planner.h>
+#include <moveit/task_constructor/stages/compute_ik.h>
+#include <moveit/task_constructor/stages/connect.h>
 #include <moveit/task_constructor/stages/current_state.h>
 #include <moveit/task_constructor/stages/fixed_state.h>
+#include <moveit/task_constructor/stages/generate_pose.h>
 #include <moveit/task_constructor/stages/modify_planning_scene.h>
 #include <moveit/task_constructor/stages/move_relative.h>
 #include <moveit/task_constructor/stages/move_to.h>
@@ -130,7 +133,7 @@ public:
         task->setProperty("ik_frame", config.ik_frame);
         task->setTimeout(config.timeout);
 
-        BuildContext context{config, scene, task->getRobotModel(), stage_metadata_};
+        BuildContext context{config, scene, task->getRobotModel(), stage_metadata_, nullptr};
         for (const auto& child : config.children)
             task->add(build_node(child, context, config.name));
         max_solutions_ = config.max_solutions;
@@ -178,6 +181,7 @@ private:
         const planning_scene::PlanningSceneConstPtr& scene;
         const moveit::core::RobotModelConstPtr& model;
         detail::StageMetadataMap& metadata;
+        mtc::Stage* last_stage = nullptr;
     };
 
     static const std::string& or_default(const std::string& value, const std::string& fallback) {
@@ -188,8 +192,10 @@ private:
         auto solver = std::visit(
             overloaded{
                 [&](const PipelineConfig& options) -> mtc::solvers::PlannerInterfacePtr {
-                    return std::make_shared<mtc::solvers::PipelinePlanner>(
+                    auto planner = std::make_shared<mtc::solvers::PipelinePlanner>(
                         node_, options.pipeline, options.planner);
+                    planner->setProperty("num_planning_attempts", static_cast<std::uint32_t>(3));
+                    return planner;
                 },
                 [](const JointInterpolationConfig&) -> mtc::solvers::PlannerInterfacePtr {
                     return std::make_shared<mtc::solvers::JointInterpolationPlanner>();
@@ -197,7 +203,7 @@ private:
                 [](const CartesianPathConfig& options) -> mtc::solvers::PlannerInterfacePtr {
                     auto cartesian = std::make_shared<mtc::solvers::CartesianPath>();
                     cartesian->setStepSize(options.step_size);
-                    cartesian->setMinFraction(1.0);
+                    cartesian->setMinFraction(options.min_fraction);
                     return cartesian;
                 },
             },
@@ -214,6 +220,59 @@ private:
             return make_container(*container, context, parent_path + "/" + container->name);
 
         const auto& config = std::get<StageConfig>(node.config);
+        if (const auto* move = std::get_if<MoveToConfig>(&config.config)) {
+            if (const auto* pose_goal = std::get_if<geometry_msgs::msg::PoseStamped>(&move->goal);
+                pose_goal && move->max_ik_solutions > 1 && context.last_stage != nullptr) {
+                const std::string group = or_default(move->group, context.task.group);
+                const std::string ik_frame = or_default(move->ik_frame, context.task.ik_frame);
+
+                auto container = std::make_unique<mtc::SerialContainer>(config.name);
+                container->setProperty("group", group);
+                container->setProperty("ik_frame", ik_frame);
+
+                auto connect = std::make_unique<mtc::stages::Connect>(
+                    config.name + "_connect",
+                    mtc::stages::Connect::GroupPlannerVector{
+                        {group, make_solver(move->motion)}});
+                connect->setTimeout(move->motion.timeout);
+                connect->properties().configureInitFrom(mtc::Stage::PARENT);
+                context.metadata.emplace(
+                    connect.get(),
+                    detail::StageMetadata{parent_path + "/" + config.name, config, group});
+
+                auto generate = std::make_unique<mtc::stages::GeneratePose>(config.name + "_pose");
+                generate->setPose(*pose_goal);
+                generate->setMonitoredStage(context.last_stage);
+                context.metadata.emplace(
+                    generate.get(),
+                    detail::StageMetadata{
+                        parent_path + "/" + config.name,
+                        StageConfig{config.name + "_pose", CurrentStateConfig{}}, group});
+
+                auto ik =
+                    std::make_unique<mtc::stages::ComputeIK>(config.name + "_ik", std::move(generate));
+                ik->setGroup(group);
+                if (move->use_ik_frame)
+                    ik->setIKFrame(ik_frame);
+                ik->setMaxIKSolutions(move->max_ik_solutions);
+                ik->setMinSolutionDistance(move->min_ik_solution_distance);
+                ik->setTimeout(move->ik_timeout);
+                ik->setIgnoreCollisions(false);
+                ik->properties().configureInitFrom(mtc::Stage::INTERFACE, {"target_pose"});
+                auto* ik_ptr = ik.get();
+                context.metadata.emplace(
+                    ik_ptr,
+                    detail::StageMetadata{
+                        parent_path + "/" + config.name,
+                        StageConfig{config.name + "_ik", CurrentStateConfig{}}, group});
+
+                container->add(std::move(connect));
+                container->add(std::move(ik));
+                context.last_stage = ik_ptr;
+                return container;
+            }
+        }
+
         auto stage = std::visit(
             [&](const auto& options) { return make_stage(config.name, options, context); },
             config.config);
@@ -225,6 +284,7 @@ private:
         context.metadata.emplace(
             stage.get(),
             detail::StageMetadata{parent_path + "/" + config.name, config, std::move(group)});
+        context.last_stage = stage.get();
         return stage;
     }
 
@@ -244,8 +304,12 @@ private:
         }
         container->setProperty("group", context.task.group);
         container->setProperty("ik_frame", context.task.ik_frame);
-        for (const auto& child : config.children)
+        mtc::Stage* const entry_stage = context.last_stage;
+        for (const auto& child : config.children) {
+            if (config.type != ContainerType::Serial)
+                context.last_stage = entry_stage;
             container->add(build_node(child, context, path));
+        }
         return container;
     }
 
@@ -297,7 +361,14 @@ private:
 
     mtc::Stage::pointer make_stage(
         const std::string& name, const MoveRelativeConfig& config, BuildContext& context) const {
-        const auto solver = make_solver(config.motion);
+        MotionConfig motion = config.motion;
+        if (auto* cartesian = std::get_if<CartesianPathConfig>(&motion.solver)) {
+            const double min_d = std::abs(config.min_distance);
+            const double max_d = std::abs(config.max_distance);
+            if (min_d > 0.0 && max_d > min_d && cartesian->min_fraction >= 1.0)
+                cartesian->min_fraction = 0.01;
+        }
+        const auto solver = make_solver(motion);
         const auto& ik_frame = or_default(config.ik_frame, context.task.ik_frame);
         std::unique_ptr<mtc::stages::MoveRelative> move;
         if (const auto* rotation = std::get_if<RotationDirectionTarget>(&config.direction)) {

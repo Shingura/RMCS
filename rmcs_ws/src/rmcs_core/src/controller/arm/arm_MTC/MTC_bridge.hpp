@@ -99,6 +99,8 @@ private:
     static void append_motion(
         const StageMetadata& stage, const moveit::task_constructor::SubTrajectory& trajectory,
         ExecutionPlan& plan) {
+        if (!trajectory.trajectory() || trajectory.trajectory()->empty())
+            return;
         MotionSegment motion;
         motion.group = stage.group;
         trajectory.trajectory()->getRobotTrajectoryMsg(motion.trajectory);

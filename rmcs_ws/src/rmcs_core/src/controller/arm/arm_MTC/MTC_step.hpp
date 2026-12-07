@@ -81,6 +81,7 @@ struct JointInterpolationConfig {};
 
 struct CartesianPathConfig {
     double step_size = 0.01;
+    double min_fraction = 1.0;
 };
 
 using SolverConfig = std::variant<PipelineConfig, JointInterpolationConfig, CartesianPathConfig>;
@@ -116,6 +117,9 @@ struct MoveToConfig {
     std::string group;
     std::string ik_frame;
     bool use_ik_frame = true;
+    std::uint32_t max_ik_solutions = 1;
+    double ik_timeout = 0.15;
+    double min_ik_solution_distance = 0.2;
 };
 
 struct MoveRelativeConfig {
