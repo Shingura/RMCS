@@ -232,13 +232,14 @@ energy_trace:
   ros__parameters:
     # 取矿方案选择：vision / depth
     mode: "depth"
+    # 是否使用 ICP 精配准；实测开启时初始化失败率较高，因此默认关闭
     use_icp: false
     target_slots: [0]
     threads: 4
     camera_translation: [-0.44874, 0.0, 0.560]
     camera_rpy: [0.0, 0.0, 0.0]
 
-value_broadcaster:
+value_broadcaster: 
   ros__parameters:
     forward_list:
       - "four_wheel_f"
