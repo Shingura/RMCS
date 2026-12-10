@@ -94,6 +94,8 @@ public:
         register_input("/energy_trace/pose", energy_trace_pose_, false);
         register_input("/energy_trace/is_hub_pose_valid", energy_trace_hub_pose_valid_, false);
         register_input("/energy_trace/hub_pose", energy_trace_hub_pose_, false);
+        register_input("/energy_trace/target_slot_count", energy_trace_target_slot_count_, false);
+        register_output("/energy_trace/reinit_request", energy_trace_reinit_request_, std::uint64_t{0});
 
         log_dog_.reset(1000);
 
@@ -101,6 +103,11 @@ public:
         // objects fail at load, not in update().
         for (const auto& [mode, recipe] : mtc_recipes_)
             mtc_dictionary_.helper_build_chunk(recipe.blocks, recipe.bindings);
+        for (const auto bin : kAutoStoreOrder) {
+            mtc_dictionary_.helper_build_chunk(
+                {"current_start", "energy_trace_pickup", storage_bin_meta(bin).store_block,
+                 "energy_trace_store", "auto_walk"});
+        }
 
         worker_thread_ = std::thread([this] { execution_worker(); });
     }
@@ -183,11 +190,66 @@ public:
     }
 
 private:
-    enum class HubSceneAction : std::uint8_t { Keep, Upsert, Remove };
+    enum class SceneObjectAction : std::uint8_t { Upsert, Remove };
 
-    struct HubSceneSync {
-        HubSceneAction action = HubSceneAction::Keep;
+    struct SceneObjectSync {
+        std::string id;
+        SceneObjectAction action = SceneObjectAction::Remove;
         obstacle::Pose pose{};
+    };
+
+    enum class StorageBin : std::size_t {
+        RightFront = 0,
+        RightBack = 1,
+        LeftBack = 2,
+        LeftFront = 3,
+    };
+
+    struct StorageBinMeta {
+        StorageBin bin;
+        const char* label;
+        const char* store_block;
+        const char* obstacle_id;
+        const char* store_pose_key;
+    };
+
+    static constexpr std::array<StorageBinMeta, 4> kStorageBinMeta{{
+        {StorageBin::RightFront, "right_front", "store_right_front", "energy_unit_right_front",
+         "energy_unit_right_front_store"},
+        {StorageBin::RightBack, "right_back", "store_right_back", "energy_unit_right_back",
+         "energy_unit_right_back_store"},
+        {StorageBin::LeftBack, "left_back", "store_left_back", "energy_unit_left_back",
+         "energy_unit_left_back_store"},
+        {StorageBin::LeftFront, "left_front", "store_left_front", "energy_unit_left_front",
+         "energy_unit_left_front_store"},
+    }};
+
+    static constexpr std::array<StorageBin, 3> kAutoStoreOrder{
+        StorageBin::RightFront, StorageBin::RightBack, StorageBin::LeftBack};
+
+    static constexpr const StorageBinMeta& storage_bin_meta(StorageBin bin) {
+        return kStorageBinMeta[static_cast<std::size_t>(bin)];
+    }
+
+    static std::optional<std::pair<StorageBin, bool>>
+        manual_storage_change(rmcs_msgs::ArmMode mode) {
+        using rmcs_msgs::ArmMode;
+        switch (mode) {
+        case ArmMode::Auto_Extract_LF: return std::pair{StorageBin::LeftFront, false};
+        case ArmMode::Auto_Storage_LF: return std::pair{StorageBin::LeftFront, true};
+        case ArmMode::Auto_Extract_LB: return std::pair{StorageBin::LeftBack, false};
+        case ArmMode::Auto_Storage_LB: return std::pair{StorageBin::LeftBack, true};
+        case ArmMode::Auto_Extract_RF: return std::pair{StorageBin::RightFront, false};
+        case ArmMode::Auto_Storage_RF: return std::pair{StorageBin::RightFront, true};
+        case ArmMode::Auto_Extract_RB: return std::pair{StorageBin::RightBack, false};
+        case ArmMode::Auto_Storage_RB: return std::pair{StorageBin::RightBack, true};
+        default: return std::nullopt;
+        }
+    }
+
+    struct MiningJob {
+        geometry_msgs::msg::PoseStamped pre_grasp_pose{};
+        StorageBin bin = StorageBin::RightFront;
     };
 
     struct MtcRecipe {
@@ -196,7 +258,6 @@ private:
         // Evaluated on the control thread when the task is triggered, so it may read
         // controller state; the result is composed into the task on the worker.
         std::function<MTC::StageTargetOverrides()> targets{};
-        std::function<HubSceneSync()> hub_sync{};
     };
     using MtcRecipes = std::unordered_map<rmcs_msgs::ArmMode, MtcRecipe>;
 
@@ -206,50 +267,37 @@ private:
         using rmcs_msgs::ArmMode;
         return {
             {ArmMode::Auto_Extract_LF,
-             MtcRecipe{
-                 .blocks = {"current_start", "extra_left_front", "extra", "auto_walk"},
-                 .bindings = {{"unit", "energy_unit_left_front"}}}},
+                MtcRecipe{
+                    .blocks = {"current_start", "extra_left_front", "extra", "auto_walk"},
+                    .bindings = {{"unit", "energy_unit_left_front"}}}},
             {ArmMode::Auto_Storage_LF,
-             MtcRecipe{
-                 .blocks = {"current_start", "store_left_front", "store", "auto_walk"},
-                 .bindings = {{"unit", "energy_unit_left_front"}}}},
+                MtcRecipe{
+                    .blocks = {"current_start", "store_left_front", "store", "auto_walk"},
+                    .bindings = {{"unit", "energy_unit_left_front"}}}},
             {ArmMode::Auto_Extract_LB,
-             MtcRecipe{
-                 .blocks = {"current_start", "extra_left_back", "extra", "auto_walk"},
-                 .bindings = {{"unit", "energy_unit_left_back"}}}},
+                MtcRecipe{
+                    .blocks = {"current_start", "extra_left_back", "extra", "auto_walk"},
+                    .bindings = {{"unit", "energy_unit_left_back"}}}},
             {ArmMode::Auto_Storage_LB,
-             MtcRecipe{
-                 .blocks = {"current_start", "store_left_back", "store", "auto_walk"},
-                 .bindings = {{"unit", "energy_unit_left_back"}}}},
+                MtcRecipe{
+                    .blocks = {"current_start", "store_left_back", "store", "auto_walk"},
+                    .bindings = {{"unit", "energy_unit_left_back"}}}},
             {ArmMode::Auto_Extract_RF,
-             MtcRecipe{
-                 .blocks = {"current_start", "extra_right_front", "extra", "auto_walk"},
-                 .bindings = {{"unit", "energy_unit_right_front"}}}},
+                MtcRecipe{
+                    .blocks = {"current_start", "extra_right_front", "extra", "auto_walk"},
+                    .bindings = {{"unit", "energy_unit_right_front"}}}},
             {ArmMode::Auto_Storage_RF,
-             MtcRecipe{
-                 .blocks = {"current_start", "store_right_front", "store", "auto_walk"},
-                 .bindings = {{"unit", "energy_unit_right_front"}}}},
+                MtcRecipe{
+                    .blocks = {"current_start", "store_right_front", "store", "auto_walk"},
+                    .bindings = {{"unit", "energy_unit_right_front"}}}},
             {ArmMode::Auto_Extract_RB,
-             MtcRecipe{
-                 .blocks = {"current_start", "extra_right_back", "extra", "auto_walk"},
-                 .bindings = {{"unit", "energy_unit_right_back"}}}},
+                MtcRecipe{
+                    .blocks = {"current_start", "extra_right_back", "extra", "auto_walk"},
+                    .bindings = {{"unit", "energy_unit_right_back"}}}},
             {ArmMode::Auto_Storage_RB,
-             MtcRecipe{
-                 .blocks = {"current_start", "store_right_back", "store", "auto_walk"},
-                 .bindings = {{"unit", "energy_unit_right_back"}}}},
-            {ArmMode::Auto_Mining,
-             MtcRecipe{
-                 .blocks = {"current_start", "energy_trace_pickup", "auto_walk"},
-                 .targets =
-                     [this]() -> MTC::StageTargetOverrides {
-                         return {{"energy_trace_pre_grasp", snapshotted_pre_grasp_pose_}};
-                     },
-                 .hub_sync =
-                     [this]() -> HubSceneSync {
-                         if (snapshotted_hub_pose_)
-                             return {HubSceneAction::Upsert, *snapshotted_hub_pose_};
-                         return {HubSceneAction::Remove, {}};
-                     }}},
+                MtcRecipe{
+                    .blocks = {"current_start", "store_right_back", "store", "auto_walk"},
+                    .bindings = {{"unit", "energy_unit_right_back"}}}},
             {ArmMode::Auto_Walk, MtcRecipe{.blocks = {"current_start", "auto_walk"}}},
             {ArmMode::Calibration, MtcRecipe{.blocks = {"current_start", "test"}}},
             // {ArmMode::Auto_Up_Two_Stairs, MtcRecipe{.blocks = {"current_start",
@@ -325,41 +373,75 @@ private:
 
     void trigger_energy_trace_pickup() {
         energy_trace_pickup_triggered_ = true;
+        cancel_execution(false);
         if (!*energy_trace_pose_valid_) {
             RCLCPP_WARN(
                 get_logger(), "Energy trace pickup skipped: /energy_trace/is_pose_valid is false");
+            mining_batch_remaining_ = 0;
+            active_mining_job_.reset();
             return;
         }
+
         const auto pre_grasp = compute_energy_unit_pre_grasp(*energy_trace_pose_);
         if (!pre_grasp) {
             RCLCPP_WARN(get_logger(), "Energy trace pickup skipped: invalid /energy_trace/pose");
+            mining_batch_remaining_ = 0;
+            active_mining_job_.reset();
             return;
         }
-        snapshotted_pre_grasp_pose_ = *pre_grasp;
+
+        std::optional<StorageBin> next_bin;
+        std::size_t free_bin_count = 0;
+        for (const auto bin : kAutoStoreOrder) {
+            if (!bin_occupied_[static_cast<std::size_t>(bin)]) {
+                if (!next_bin)
+                    next_bin = bin;
+                ++free_bin_count;
+            }
+        }
+        if (!next_bin) {
+            RCLCPP_WARN(
+                get_logger(), "Energy trace pickup skipped: all enabled storage bins are occupied");
+            mining_batch_remaining_ = 0;
+            active_mining_job_.reset();
+            return;
+        }
+
+        if (mining_batch_remaining_ == 0) {
+            const std::size_t slot_count =
+                (energy_trace_target_slot_count_.ready() && *energy_trace_target_slot_count_ > 0)
+                    ? *energy_trace_target_slot_count_
+                    : std::size_t{1};
+            mining_batch_remaining_ = std::min(slot_count, free_bin_count);
+        } else {
+            mining_batch_remaining_ = std::min(mining_batch_remaining_, free_bin_count);
+        }
+
+        active_mining_job_ = MiningJob{
+            .pre_grasp_pose = *pre_grasp,
+            .bin = *next_bin};
+
         if (energy_trace_hub_pose_valid_.ready() && energy_trace_hub_pose_.ready()
             && *energy_trace_hub_pose_valid_) {
             snapshotted_hub_pose_ = to_obstacle_pose(*energy_trace_hub_pose_);
         } else {
             snapshotted_hub_pose_.reset();
         }
-        const Eigen::Vector3d target = energy_trace_pose_->translation();
+
+        const auto& pos = active_mining_job_->pre_grasp_pose.pose.position;
         if (snapshotted_hub_pose_) {
             RCLCPP_INFO(
                 get_logger(),
-                "Energy trace pickup triggered: unit=[%.3f, %.3f, %.3f] "
-                "pre_grasp=[%.3f, %.3f, %.3f] hub=[%.3f, %.3f, %.3f]",
-                target.x(), target.y(), target.z(), snapshotted_pre_grasp_pose_.pose.position.x,
-                snapshotted_pre_grasp_pose_.pose.position.y,
-                snapshotted_pre_grasp_pose_.pose.position.z, snapshotted_hub_pose_->x,
-                snapshotted_hub_pose_->y, snapshotted_hub_pose_->z);
+                "Energy trace pickup triggered: bin=%s remaining=%zu pre_grasp=[%.3f, %.3f, %.3f] "
+                "hub=[%.3f, %.3f, %.3f]",
+                storage_bin_meta(*next_bin).label, mining_batch_remaining_, pos.x, pos.y, pos.z,
+                snapshotted_hub_pose_->x, snapshotted_hub_pose_->y, snapshotted_hub_pose_->z);
         } else {
             RCLCPP_INFO(
                 get_logger(),
-                "Energy trace pickup triggered: unit=[%.3f, %.3f, %.3f] "
-                "pre_grasp=[%.3f, %.3f, %.3f] hub=none",
-                target.x(), target.y(), target.z(), snapshotted_pre_grasp_pose_.pose.position.x,
-                snapshotted_pre_grasp_pose_.pose.position.y,
-                snapshotted_pre_grasp_pose_.pose.position.z);
+                "Energy trace pickup triggered: bin=%s remaining=%zu pre_grasp=[%.3f, %.3f, %.3f] "
+                "hub=none",
+                storage_bin_meta(*next_bin).label, mining_batch_remaining_, pos.x, pos.y, pos.z);
         }
         set_arm_mode(rmcs_msgs::ArmMode::Auto_Mining);
     }
@@ -514,6 +596,8 @@ private:
                                    && energy_trace_pose_valid_.ready()
                                    && energy_trace_pose_.ready();
             if (last_switch_left_ != Switch::UP || last_switch_right_ != Switch::DOWN) {
+                mining_batch_remaining_ = 0;
+                active_mining_job_.reset();
                 set_arm_mode(rmcs_msgs::ArmMode::None, false);
                 if (!inputs_ready) {
                     RCLCPP_WARN(
@@ -538,10 +622,14 @@ private:
                     RCLCPP_WARN(
                         get_logger(),
                         "Energy trace pickup skipped: visual initialization failed");
+                    mining_batch_remaining_ = 0;
+                    active_mining_job_.reset();
                     energy_trace_pickup_triggered_ = true;
                 }
             }
         } else {
+            mining_batch_remaining_ = 0;
+            active_mining_job_.reset();
             set_arm_mode(rmcs_msgs::ArmMode::None, false);
         }
     }
@@ -552,9 +640,15 @@ private:
 
         if (request_trigger_ != last_processed_trigger_) {
             last_processed_trigger_ = request_trigger_;
-            cancel_execution();
-            if (const auto recipe = mtc_recipes_.find(get_arm_mode()); recipe != mtc_recipes_.end())
-                submit_mtc_task(recipe->second);
+            if (get_arm_mode() == rmcs_msgs::ArmMode::Auto_Mining) {
+                cancel_execution(false);
+                submit_active_mining_job();
+            } else {
+                cancel_execution();
+                if (const auto recipe = mtc_recipes_.find(get_arm_mode());
+                    recipe != mtc_recipes_.end())
+                    submit_mtc_task(recipe->second);
+            }
         }
 
         switch (get_arm_mode()) {
@@ -569,9 +663,11 @@ private:
 
     struct TaskRequest {
         std::uint64_t generation;
-        const MtcRecipe* recipe; // Owned by mtc_recipes_, immutable after construction.
-        MTC::StageTargetOverrides targets;
-        HubSceneSync hub_sync{};
+        std::vector<std::string> blocks;
+        MTC::ObjectBindings bindings{};
+        MTC::StageTargetOverrides targets{};
+        std::vector<SceneObjectSync> scene_sync{};
+        std::optional<StorageBin> mining_store_bin{};
     };
 
     void submit_mtc_task(const MtcRecipe& recipe) {
@@ -585,11 +681,48 @@ private:
                 return;
             }
         }
-        HubSceneSync hub_sync{};
-        if (recipe.hub_sync)
-            hub_sync = recipe.hub_sync();
-        auto request = std::make_shared<TaskRequest>(
-            TaskRequest{++generation_counter_, &recipe, std::move(targets), hub_sync});
+        auto request = std::make_shared<TaskRequest>(TaskRequest{
+            ++generation_counter_, recipe.blocks, recipe.bindings, std::move(targets), {},
+            std::nullopt});
+        pending_task_.store(request, std::memory_order_release);
+        requested_generation_.store(request->generation, std::memory_order_release);
+    }
+
+    void submit_active_mining_job() {
+        if (!active_mining_job_) {
+            requested_generation_.store(0, std::memory_order_release);
+            return;
+        }
+        const auto& job = *active_mining_job_;
+        const auto& meta = storage_bin_meta(job.bin);
+        std::vector<std::string> blocks{
+            "current_start", "energy_trace_pickup", meta.store_block, "energy_trace_store",
+            "auto_walk"};
+
+        std::vector<SceneObjectSync> scene_sync;
+        if (snapshotted_hub_pose_) {
+            scene_sync.push_back(SceneObjectSync{"hub", SceneObjectAction::Upsert, *snapshotted_hub_pose_});
+        } else {
+            scene_sync.push_back(SceneObjectSync{"hub", SceneObjectAction::Remove, {}});
+        }
+        for (const auto& bin_meta : kStorageBinMeta) {
+            if (bin_occupied_[static_cast<std::size_t>(bin_meta.bin)]) {
+                scene_sync.push_back(SceneObjectSync{
+                    bin_meta.obstacle_id, SceneObjectAction::Upsert,
+                    obstacle_coordinates_map_.get_pose(bin_meta.store_pose_key)});
+            } else {
+                scene_sync.push_back(
+                    SceneObjectSync{bin_meta.obstacle_id, SceneObjectAction::Remove, {}});
+            }
+        }
+
+        auto request = std::make_shared<TaskRequest>(TaskRequest{
+            ++generation_counter_,
+            std::move(blocks),
+            {},
+            {{"energy_trace_pre_grasp", job.pre_grasp_pose}},
+            std::move(scene_sync),
+            job.bin});
         pending_task_.store(request, std::memory_order_release);
         requested_generation_.store(request->generation, std::memory_order_release);
     }
@@ -597,6 +730,7 @@ private:
     struct ExecutionResult {
         std::uint64_t generation = 0;
         std::optional<MTC::PreparedExecution> execution;
+        std::optional<StorageBin> mining_store_bin;
         std::string error;
     };
 
@@ -621,10 +755,14 @@ private:
         std::chrono::steady_clock::time_point started{};
     };
 
-    void cancel_execution() {
+    void cancel_execution(bool clear_mining_batch = true) {
         requested_generation_.store(0, std::memory_order_release);
         pending_task_.store(nullptr, std::memory_order_release);
         run_.reset();
+        if (clear_mining_batch) {
+            mining_batch_remaining_ = 0;
+            active_mining_job_.reset();
+        }
         for (std::size_t joint = 0; joint < 6; ++joint)
             if (std::isfinite(*theta[joint]))
                 *target_theta[joint] = *theta[joint];
@@ -665,8 +803,37 @@ private:
         auto& run = *run_;
         const auto& execution = *run.result->execution;
         if (run.step >= execution.plan.steps.size()) {
+            const auto completed_bin = run.result->mining_store_bin;
             RCLCPP_INFO(
                 get_logger(), "MTC execution completed: %s", execution.plan.task_name.c_str());
+            if (completed_bin) {
+                const auto idx = static_cast<std::size_t>(*completed_bin);
+                bin_occupied_[idx] = true;
+                pending_bin_adds_[idx].store(true, std::memory_order_release);
+                if (mining_batch_remaining_ > 0)
+                    --mining_batch_remaining_;
+                active_mining_job_.reset();
+                requested_generation_.store(0, std::memory_order_release);
+                run_.reset();
+                const bool has_free_bin = std::any_of(
+                    kAutoStoreOrder.begin(), kAutoStoreOrder.end(), [this](StorageBin bin) {
+                        return !bin_occupied_[static_cast<std::size_t>(bin)];
+                    });
+                if (mining_batch_remaining_ > 0 && has_free_bin) {
+                    ++(*energy_trace_reinit_request_);
+                    energy_trace_pickup_triggered_ = false;
+                    energy_trace_wait_for_reinit_ = true;
+                    RCLCPP_INFO(
+                        get_logger(),
+                        "Requesting visual re-initialization for next slot (remaining=%zu)",
+                        mining_batch_remaining_);
+                } else {
+                    mining_batch_remaining_ = 0;
+                }
+                return;
+            }
+            if (const auto manual_bin = manual_storage_change(get_arm_mode()))
+                bin_occupied_[static_cast<std::size_t>(manual_bin->first)] = manual_bin->second;
             requested_generation_.store(0, std::memory_order_release);
             run_.reset();
             return;
@@ -778,7 +945,7 @@ private:
         const auto submit_planning = [this, &planning_request, &awaiting_plan](
                                          const std::shared_ptr<const TaskRequest>& request) {
             planning_request = mtc_machine_.process(mtc_dictionary_.helper_build_chunk(
-                request->recipe->blocks, request->recipe->bindings, request->targets));
+                request->blocks, request->bindings, request->targets));
             awaiting_plan = true;
         };
 
@@ -812,6 +979,28 @@ private:
                 }
             }
 
+            if (!request_is_current && !obstacle_course_.scene_uncertain()) {
+                for (std::size_t i = 0; i < pending_bin_adds_.size(); ++i) {
+                    if (!pending_bin_adds_[i].exchange(false, std::memory_order_acq_rel))
+                        continue;
+                    try {
+                        const auto& meta = kStorageBinMeta[i];
+                        if (!obstacle_course_.set_pose(
+                                meta.obstacle_id,
+                                obstacle_coordinates_map_.get_pose(meta.store_pose_key),
+                                obstacle::CollisionObjectOperation::ADD)) {
+                            RCLCPP_WARN(
+                                get_logger(), "Failed to add stored unit obstacle '%s' to scene",
+                                meta.obstacle_id);
+                        }
+                    } catch (const std::exception& error) {
+                        RCLCPP_WARN(
+                            get_logger(), "Failed to add stored unit obstacle to scene: %s",
+                            error.what());
+                    }
+                }
+            }
+
             if (request_is_current && generation != handled_generation) {
                 handled_generation = generation;
                 awaiting_plan = false;
@@ -821,20 +1010,22 @@ private:
                     if (obstacle_course_.scene_uncertain())
                         throw std::runtime_error(
                             "global scene outcome is uncertain; restart/reconcile before planning");
-                    if (request->hub_sync.action == HubSceneAction::Upsert) {
-                        if (!obstacle_course_.set_pose(
-                                "hub", request->hub_sync.pose,
-                                obstacle::CollisionObjectOperation::ADD))
-                            throw std::runtime_error("failed to add hub obstacle to planning scene");
-                        hub_obstacle_active_.store(true, std::memory_order_release);
-                    } else if (
-                        request->hub_sync.action == HubSceneAction::Remove
-                        && hub_obstacle_active_.load(std::memory_order_acquire)) {
-                        if (!obstacle_course_.set_operation(
-                                "hub", obstacle::CollisionObjectOperation::REMOVE))
-                            throw std::runtime_error(
-                                "failed to remove hub obstacle from planning scene");
-                        hub_obstacle_active_.store(false, std::memory_order_release);
+                    for (const auto& sync : request->scene_sync) {
+                        if (sync.action == SceneObjectAction::Upsert) {
+                            if (!obstacle_course_.set_pose(
+                                    sync.id, sync.pose, obstacle::CollisionObjectOperation::ADD))
+                                throw std::runtime_error(
+                                    "failed to add obstacle to planning scene: " + sync.id);
+                            if (sync.id == "hub")
+                                hub_obstacle_active_.store(true, std::memory_order_release);
+                        } else if (sync.id != "hub" || hub_obstacle_active_.load(std::memory_order_acquire)) {
+                            if (!obstacle_course_.set_operation(
+                                    sync.id, obstacle::CollisionObjectOperation::REMOVE))
+                                throw std::runtime_error(
+                                    "failed to remove obstacle from planning scene: " + sync.id);
+                            if (sync.id == "hub")
+                                hub_obstacle_active_.store(false, std::memory_order_release);
+                        }
                     }
                     submit_planning(request);
                 } catch (const std::exception& error) {
@@ -862,6 +1053,7 @@ private:
                         retry_attempts = 0;
                         auto result = std::make_shared<ExecutionResult>();
                         result->generation = generation;
+                        result->mining_store_bin = request->mining_store_bin;
                         try {
                             result->execution = MTC::prepare_execution(*planned->plan);
                         } catch (const std::exception& error) {
@@ -1071,6 +1263,9 @@ private:
         energy_trace_pickup_triggered_ = false;
         energy_trace_wait_for_reinit_ = false;
         snapshotted_hub_pose_.reset();
+        bin_occupied_.fill(false);
+        for (auto& pending : pending_bin_adds_)
+            pending.store(false, std::memory_order_release);
         if (hub_obstacle_active_.load(std::memory_order_acquire))
             pending_hub_remove_.store(true, std::memory_order_release);
         set_arm_mode(rmcs_msgs::ArmMode::None, false);
@@ -1142,7 +1337,12 @@ private:
     InputInterface<Eigen::Isometry3d> energy_trace_pose_;
     InputInterface<bool> energy_trace_hub_pose_valid_;
     InputInterface<Eigen::Isometry3d> energy_trace_hub_pose_;
-    geometry_msgs::msg::PoseStamped snapshotted_pre_grasp_pose_{};
+    InputInterface<std::size_t> energy_trace_target_slot_count_;
+    OutputInterface<std::uint64_t> energy_trace_reinit_request_;
+    std::array<bool, 4> bin_occupied_{false, false, false, false};
+    std::size_t mining_batch_remaining_ = 0;
+    std::optional<MiningJob> active_mining_job_;
+    std::array<std::atomic<bool>, 4> pending_bin_adds_{};
     std::optional<obstacle::Pose> snapshotted_hub_pose_;
     std::atomic<bool> hub_obstacle_active_{false};
     std::atomic<bool> pending_hub_remove_{false};

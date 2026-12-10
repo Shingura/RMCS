@@ -64,10 +64,11 @@ inline StageConfig move_to_pose(
 
 inline Dictionary::Block pose_block(
     std::string name, std::string stage_name, PoseTarget target,
-    MotionConfig motion = MotionConfig{}) {
+    MotionConfig motion = MotionConfig{}, std::uint32_t max_ik_solutions = 1) {
     return serial_block(
-        std::move(name),
-        {move_to_pose(std::move(stage_name), std::move(target), std::move(motion))});
+        std::move(name), {move_to_pose(
+                             std::move(stage_name), std::move(target), std::move(motion),
+                             max_ik_solutions)});
 }
 
 inline StageConfig move_linear(std::string name, LinearStep step) {
@@ -172,18 +173,19 @@ inline auto make_mtc_parameter_map() {
             .yaw = 3.116,
         });
 
-    // 左后预存矿
+    // 左后预存矿（由 store_right_back 沿 XZ 平面对称镜像得到，后续可按实车标定微调）
     entries["store_left_back"] = pose_block(
         "store_left_back", "store_left_back_pre_place",
         {
             .frame_id = "base_link",
-            .x = 0.520,
-            .y = 0.0,
-            .z = 0.471,
-            .roll = -0.785,
-            .pitch = -1.571,
-            .yaw = 0.785,
-        });
+            .x = -0.453,
+            .y = 0.108,
+            .z = 0.320,
+            .roll = -1.188,
+            .pitch = -1.510,
+            .yaw = -2.380,
+        },
+        MotionConfig{}, 16);
 
     // 右前预取矿
     entries["extra_right_front"] = pose_block(
@@ -209,7 +211,8 @@ inline auto make_mtc_parameter_map() {
             .roll = 1.490,
             .pitch = -1.478,
             .yaw = 2.210,
-        });
+        },
+        MotionConfig{}, 16);
 
     // 右后预取矿
     entries["extra_right_back"] = pose_block(
@@ -235,7 +238,8 @@ inline auto make_mtc_parameter_map() {
             .roll = 1.188,
             .pitch = -1.510,
             .yaw = 2.380,
-        });
+        },
+        MotionConfig{}, 16);
 
     /* --- 矿仓取放通用动作 --- */
 
@@ -455,6 +459,33 @@ inline auto make_mtc_parameter_map() {
                     .timeout = 6.0,
                 }),
             Step::makeForbidCollisions("energy_trace_forbid_hub_after_retreat", "hub"),
+        });
+
+    // 视觉自动存矿动作
+    entries["energy_trace_store"] = serial_block(
+        "energy_trace_store",
+        {
+            Step::makeAllowCollisions("energy_trace_allow_gimbal_for_store", "gimbal"),
+            move_linear(
+                "energy_trace_store_lower",
+                {
+                    .direction = {.frame_id = "link_6", .dir_x = -1.0, .dir_y = 0.0, .dir_z = 0.0},
+                    .min_distance = 0.10,
+                    .max_distance = 0.15,
+                    .step_size = 0.001,
+                    .timeout = 3.0,
+                }),
+            Step::makeOpenGripper("energy_trace_release_gripper"),
+            move_linear(
+                "energy_trace_store_retreat",
+                {
+                    .direction = {.frame_id = "link_6", .dir_x = 0.0, .dir_y = 0.0, .dir_z = 1.0},
+                    .min_distance = 0.05,
+                    .max_distance = 0.13,
+                    .step_size = 0.001,
+                    .timeout = 3.0,
+                }),
+            Step::makeForbidCollisions("energy_trace_forbid_gimbal_after_store", "gimbal"),
         });
 
     return entries;

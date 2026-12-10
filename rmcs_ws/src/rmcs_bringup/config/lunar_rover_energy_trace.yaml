@@ -234,7 +234,7 @@ energy_trace:
     mode: "depth"
     # 是否使用 ICP 精配准；实测开启时初始化失败率较高，因此默认关闭
     use_icp: false
-    target_slots: [0]
+    target_slots: [0, 1, 5]
     threads: 4
     camera_translation: [-0.44874, 0.0, 0.560]
     camera_rpy: [0.0, 0.0, 0.0]
