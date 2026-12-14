@@ -58,7 +58,29 @@ if (auto n = custom_arm_protocol::encode_uplink(cmd, seq_++, msg.data)) {
 }
 ```
 
-## 4. 本地测试
+## 4. 主臂侧 `0x0311` 接收与安全状态机示例
+
+主臂从图传串口解析出裁判系统帧 `command_id == 0x0311` 后，请按实际 `header.data_length` 传入字节切片（不要传零填充的定长数组），交给 `UplinkSessionGuard` 统一完成 CRC、乱序、看门狗和软接管对齐检查：
+
+```cpp
+#include <custom_arm_protocol/receiver_guard.hpp>
+
+custom_arm_protocol::UplinkSessionGuard guard_;
+
+// 收到 0x0311 时（data_length 应为 42）：
+std::span<const std::byte> payload(frame_payload_ptr, header.data_length);
+guard_.on_frame(payload, now_ns, current_master_joint_angles);
+
+// 每个控制周期（如 1000 Hz）：
+if (guard_.update(now_ns, current_master_joint_angles) == custom_arm_protocol::GuardState::kActive) {
+    const auto& cmd = guard_.latest_frame()->command;
+    // 使用 cmd.joint_angles[0..6] 与 cmd.gripper_closed()
+} else {
+    // kWaiting / kIdle / kEstop / kWaitingAlignment / kTimeout：保持安全位置或切出跟随
+}
+```
+
+## 5. 本地测试
 
 - **协议层 C++ 单元测试**：
   ```bash

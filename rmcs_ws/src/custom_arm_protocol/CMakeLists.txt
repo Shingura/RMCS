@@ -24,6 +24,14 @@ if(BUILD_TESTING)
     )
     target_compile_features(test_custom_arm_protocol PRIVATE cxx_std_23)
   endif()
+
+  ament_add_gtest(test_receiver_guard test/test_receiver_guard.cpp)
+  if(TARGET test_receiver_guard)
+    target_include_directories(test_receiver_guard PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/include
+    )
+    target_compile_features(test_receiver_guard PRIVATE cxx_std_23)
+  endif()
 endif()
 
 ament_auto_package()
