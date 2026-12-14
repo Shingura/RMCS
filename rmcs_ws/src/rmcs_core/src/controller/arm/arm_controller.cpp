@@ -3,11 +3,9 @@
 #include "controller/arm/arm_action/arm_action_machine.hpp"
 #include "controller/arm/obstacle/obstacle_coordinates_map.hpp"
 #include "controller/arm/obstacle/obstacle_course.hpp"
-#include "filter/low_pass_filter.hpp"
 #include <Eigen/src/Core/Matrix.h>
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -60,8 +58,7 @@ public:
         , arm_action_machine_()
         , obstacle_coordinates_map_()
         , obstacle_course_(
-              arm_action_machine_.moveit_group_getter().get(), obstacle_coordinates_map_)
-        , custom_joint_filter_(0.2) {
+              arm_action_machine_.moveit_group_getter().get(), obstacle_coordinates_map_) {
         register_input("/remote/joystick/right", joystick_right_);
         register_input("/remote/joystick/left", joystick_left_);
         register_input("/remote/switch/right", switch_right_);
@@ -75,8 +72,6 @@ public:
 
         register_output("/arm/mode", arm_mode_);
         register_output("/arm/enable_flag", is_arm_enable, false);
-
-        register_input("/referee/image_transmission/custom", custom_data_);
 
         for (std::size_t i = 0; i < 6; ++i) {
             const std::string joint_prefix = "/arm/joint_" + std::to_string(i + 1);
@@ -93,7 +88,6 @@ public:
 
         register_input("/arm/image_pitch/motor/angle", image_pitch_theta_, NAN);
         register_output("/arm/image_pitch/target_theta", image_pitch_target_theta_, NAN);
-        register_output("/arm/custom_big_yaw", custom_big_yaw_output_, 0.0);
 
         register_input("/leg_back/up_stairs_step", up_stairs_layer, false);
     }
@@ -390,7 +384,7 @@ private:
         case rmcs_msgs::ArmMode::None: break;
         case ArmMode::DT7_Control_Position: execute_dt7_position(); break;
         case ArmMode::DT7_Control_Orientation: execute_dt7_orientation(); break;
-        case ArmMode::Custome: execute_custom(); break;
+        case ArmMode::Custome: break;
         case ArmMode::Auto_Five_Mine: {
             if ((*keyboard_).ctrl && !last_keyboard_.ctrl) {
                 arm_action_machine_.process(action_dictionary_.helper_build_chunk(
@@ -477,41 +471,6 @@ private:
         }
     }
 
-    void execute_custom() {
-        struct __attribute__((packed)) CustomFrame {
-            uint16_t big_yaw;
-            uint16_t joint[6];
-            uint16_t gripper;
-        };
-        const auto& custom_data = *custom_data_;
-        std::array<std::uint8_t, sizeof(CustomFrame)> raw{};
-        std::copy_n(custom_data.begin(), raw.size(), raw.begin());
-        const auto frame = std::bit_cast<CustomFrame>(raw);
-        constexpr auto pi = std::numbers::pi;
-
-        const auto raw_to_angle = [](std::uint16_t raw, double divisor) {
-            auto angle = static_cast<double>(raw) / divisor * 2.0 * pi;
-            if (angle > pi) {
-                angle -= 2.0 * pi;
-            }
-            return angle;
-        };
-        Eigen::Vector<double, 6> angles;
-        for (Eigen::Index i = 0; i < angles.size(); ++i) {
-            const auto joint_index = static_cast<std::size_t>(i);
-            double divisor = (joint_index == 0 || joint_index == 5) ? 32768.0 : 65536.0;
-            angles[i] = raw_to_angle(frame.joint[joint_index], divisor);
-            if (i == 2 || i == 5) {
-                angles[i] = -angles[i];
-            }
-        }
-        const auto filtered_angles = custom_joint_filter_.update(angles);
-        for (Eigen::Index i = 0; i < filtered_angles.size(); ++i) {
-            *target_theta[static_cast<std::size_t>(i)] = filtered_angles[i];
-        }
-
-        *custom_big_yaw_output_ = raw_to_angle(frame.big_yaw, 65536.0);
-    }
     void execute_dt7_orientation() {
         if (fabs(joystick_left_->y()) > 0.01) {
             *target_theta[5] += 0.003 * joystick_left_->y();
@@ -632,7 +591,6 @@ private:
         last_rotary_knob_switch_ = *rotary_knob_switch;
         last_keyboard_ = *keyboard_;
         last_mouse_ = *mouse_;
-        custom_joint_filter_.reset();
         set_arm_mode(rmcs_msgs::ArmMode::None, false);
         set_gripper_mode(rmcs_msgs::GripperMode::None);
     }
@@ -683,10 +641,6 @@ private:
     InputInterface<double> image_pitch_theta_;
     double image_pitch_theta1_offset_{-0.5};
     OutputInterface<double> image_pitch_target_theta_;
-
-    InputInterface<std::array<uint8_t, 30>> custom_data_;
-    OutputInterface<double> custom_big_yaw_output_;
-    filter::LowPassFilter<6> custom_joint_filter_;
 
     InputInterface<std::string> up_stairs_layer;
     std::string last_up_stairs_layer{"none"};

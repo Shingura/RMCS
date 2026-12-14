@@ -34,7 +34,6 @@ public:
 
         register_input("/arm/joint_1/theta", joint1_theta_);
         register_input("/arm/mode", arm_mode_);
-        register_input("/arm/custom_big_yaw", custom_big_yaw_);
 
         register_input("/steering/power_meter/power", chassis_power_);
         register_output(
@@ -154,11 +153,7 @@ private:
         }
     }
     void yaw_controller() {
-        if (*arm_mode_ == rmcs_msgs::ArmMode::Custome) {
-            yaw_target_angle_ = *custom_big_yaw_;
-        } else {
-            yaw_target_angle_ = 0.0;
-        }
+        yaw_target_angle_ = 0.0;
         yaw_target_angle_ = std::clamp(yaw_target_angle_, yaw_left_limit_, yaw_right_limit_);
         *chassis_big_yaw_target_angle_error_ =
             rmcs_utility::normalize_angle(yaw_target_angle_ - *chassis_big_yaw_angle_);
@@ -215,7 +210,6 @@ private:
     double angular_velocity_limit_                       = 10.0;
 
     InputInterface<double> joint1_theta_;
-    InputInterface<double> custom_big_yaw_;
 
     InputInterface<double> chassis_big_yaw_angle_;
     OutputInterface<double> chassis_big_yaw_target_angle_error_;

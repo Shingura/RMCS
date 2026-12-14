@@ -80,3 +80,6 @@ cache
 # Ignore agent files
 .agents/
 .codebuddy/
+
+# Manually cloned terminal bridge (not a submodule)
+rmcs_ws/src/rmcs_terminal_bridge/

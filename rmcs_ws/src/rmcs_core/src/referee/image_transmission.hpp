@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 
+#include <custom_arm_protocol/receiver_guard.hpp>
 #include <rmcs_executor/component.hpp>
 #include <rmcs_utility/crc/dji_crc.hpp>
 #include <rmcs_utility/ring_buffer.hpp>
@@ -18,9 +19,8 @@ namespace rmcs_core::referee {
 class ImageTransmissionParser {
 public:
     explicit ImageTransmissionParser(rmcs_executor::Component& component) {
-        component.register_output("/referee/image_transmission/custom", custom_data_);
-        std::fill(custom_data_->begin(), custom_data_->end(), 0);
-        custom_watchdog_.reset(5'000);
+        component.register_output(
+            "/referee/image_transmission/custom_control", custom_control_packet_);
 
         component.register_output("/referee/image_transmission/vt13_frame", vt13_frame_data_);
         std::fill(vt13_frame_data_->begin(), vt13_frame_data_->end(), 0);
@@ -130,34 +130,31 @@ private:
         std::memcpy(
             &command_id, frame_buffer.data() + sizeof(FrameHeader), sizeof(uint16_t));
 
-        if (command_id == 0x0302) {
-            const auto* payload_ptr = reinterpret_cast<const uint8_t*>(
-                frame_buffer.data() + sizeof(FrameHeader) + sizeof(uint16_t));
-            const auto payload_size =
-                std::min<size_t>(header.data_length, custom_data_->size());
-
-            std::fill(custom_data_->begin(), custom_data_->end(), 0);
-            std::copy_n(payload_ptr, payload_size, custom_data_->begin());
-            custom_watchdog_.reset(500);
+        if (command_id == 0x0311) {
+            const auto* payload_ptr =
+                frame_buffer.data() + sizeof(FrameHeader) + sizeof(uint16_t);
+            if (header.data_length <= custom_control_packet_->data.size()) {
+                std::copy_n(
+                    payload_ptr, header.data_length, custom_control_packet_->data.begin());
+                custom_control_packet_->size = header.data_length;
+                ++custom_control_packet_->rx_count;
+            }
         }
 
         return total_frame_size;
     }
 
     void tick_watchdogs() {
-        if (custom_watchdog_.tick())
-            std::fill(custom_data_->begin(), custom_data_->end(), 0);
-
         if (vt13_watchdog_.tick())
             std::fill(vt13_frame_data_->begin(), vt13_frame_data_->end(), 0);
     }
 
     rmcs_utility::RingBuffer<std::byte> ring_buffer_{1024};
 
-    rmcs_executor::Component::OutputInterface<std::array<uint8_t, 30>> custom_data_;
+    rmcs_executor::Component::OutputInterface<custom_arm_protocol::RawUplinkPacket>
+        custom_control_packet_;
     rmcs_executor::Component::OutputInterface<std::array<uint8_t, 21>> vt13_frame_data_;
 
-    rmcs_utility::TickTimer custom_watchdog_;
     rmcs_utility::TickTimer vt13_watchdog_;
 };
 

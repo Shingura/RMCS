@@ -8,6 +8,7 @@
 #include <rclcpp/logging.hpp>
 #include <rclcpp/node.hpp>
 
+#include <custom_arm_protocol/receiver_guard.hpp>
 #include <rmcs_executor/component.hpp>
 #include <rmcs_utility/crc/dji_crc.hpp>
 #include <rmcs_utility/tick_timer.hpp>
@@ -40,9 +41,7 @@ public:
             "/referee/image_transmission/serial", serial_, path, 921600,
             serial::Timeout::simpleTimeout(0));
 
-        register_output("/referee/image_transmission/custom", custom_data_);
-        std::fill((*custom_data_).begin(), (*custom_data_).end(), 0);
-        custom_watchdog_.reset(5'000);
+        register_output("/referee/image_transmission/custom_control", custom_control_packet_);
 
         register_output("/referee/image_transmission/vt13_frame", vt13_frame_data_);
         std::fill((*vt13_frame_data_).begin(), (*vt13_frame_data_).end(), 0);
@@ -75,11 +74,6 @@ public:
         }
 
         compact_buffer();
-
-        if (custom_watchdog_.tick()) {
-            RCLCPP_WARN(logger_, "Vision custom data receiving timeout. Set data to zero.");
-            std::fill((*custom_data_).begin(), (*custom_data_).end(), 0);
-        }
 
         if (vt13_watchdog_.tick()) {
             RCLCPP_WARN(logger_, "VT13 remote control receiving timeout.");
@@ -154,15 +148,14 @@ private:
         uint16_t command_id;
         std::memcpy(&command_id, frame_ptr + sizeof(frame_.header), sizeof(uint16_t));
 
-        if (command_id == 0x0302) {
-            const auto* payload_ptr = reinterpret_cast<const uint8_t*>(
-                frame_ptr + sizeof(frame_.header) + sizeof(command_id));
-            const auto payload_size =
-                std::min<std::size_t>(frame_.header.data_length, (*custom_data_).size());
-
-            std::fill((*custom_data_).begin(), (*custom_data_).end(), 0);
-            std::copy_n(payload_ptr, payload_size, (*custom_data_).begin());
-            custom_watchdog_.reset(500);
+        if (command_id == 0x0311) {
+            const auto* payload_ptr = frame_ptr + sizeof(frame_.header) + sizeof(command_id);
+            if (frame_.header.data_length <= custom_control_packet_->data.size()) {
+                std::copy_n(
+                    payload_ptr, frame_.header.data_length, custom_control_packet_->data.begin());
+                custom_control_packet_->size = frame_.header.data_length;
+                ++custom_control_packet_->rx_count;
+            }
         }
 
         buffer_read_pos_ += total_frame_size;
@@ -187,8 +180,7 @@ private:
     std::vector<std::byte> buffer_;
     std::size_t buffer_read_pos_ = 0;
 
-    OutputInterface<std::array<uint8_t, 30>> custom_data_;
-    rmcs_utility::TickTimer custom_watchdog_;
+    OutputInterface<custom_arm_protocol::RawUplinkPacket> custom_control_packet_;
 
     OutputInterface<std::array<uint8_t, 21>> vt13_frame_data_;
     rmcs_utility::TickTimer vt13_watchdog_;

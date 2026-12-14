@@ -29,6 +29,12 @@
   <class type="rmcs_core::controller::arm::ArmVisual" base_class_type="rmcs_executor::Component">
     <description>Arm MoveIt trajectory visualizer.</description>
   </class>
+  <class type="rmcs_core::controller::arm::CustomArmTerminalReceiver" base_class_type="rmcs_executor::Component">
+    <description>Decodes 0x0311 7-DOF uplink commands with UplinkSessionGuard.</description>
+  </class>
+  <class type="rmcs_core::controller::arm::CustomArmReceiverTestHarness" base_class_type="rmcs_executor::Component">
+    <description>Pure-software test harness for CustomArmTerminalReceiver.</description>
+  </class>
   <class type="rmcs_core::controller::pid::PidController" base_class_type="rmcs_executor::Component">
     <description>Test plugin.</description>
   </class>

@@ -23,6 +23,7 @@
   <depend>rmcs_executor</depend>
   <depend>rmcs_description</depend>
   <depend>rmcs_utility</depend>
+  <depend>custom_arm_protocol</depend>
   <depend>atomic</depend>
   <depend>moveit_core</depend>
   <depend>geometric_shapes</depend>
