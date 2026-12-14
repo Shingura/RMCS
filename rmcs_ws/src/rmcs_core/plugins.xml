@@ -14,6 +14,12 @@
   <class type="rmcs_core::controller::arm::ArmController" base_class_type="rmcs_executor::Component">
     <description>Test plugin.</description>
   </class>
+  <class type="rmcs_core::controller::arm::CustomArmTerminalSender" base_class_type="rmcs_executor::Component">
+    <description>Encodes 7-DOF custom arm state into custom_arm_protocol for rmcs_terminal_bridge.</description>
+  </class>
+  <class type="rmcs_core::controller::arm::MockArmSource" base_class_type="rmcs_executor::Component">
+    <description>Pure-software 7-DOF mock arm source for local terminal bridge testing.</description>
+  </class>
    <class type="rmcs_core::controller::chassis::Chassis_and_LegController" base_class_type="rmcs_executor::Component">
     <description>Test plugin.</description>
   </class>

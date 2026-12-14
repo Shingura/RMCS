@@ -67,3 +67,6 @@ record
 
 # For Develop
 develop_ws
+
+# Manually cloned external packages
+rmcs_ws/src/rmcs_terminal_bridge/

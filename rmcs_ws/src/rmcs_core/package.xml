@@ -23,6 +23,8 @@
   <depend>rmcs_executor</depend>
   <depend>rmcs_description</depend>
   <depend>rmcs_utility</depend>
+  <depend>custom_arm_protocol</depend>
+  <depend>rmcs_terminal_bridge</depend>
   <depend>atomic</depend>
   <depend>graph_msgs</depend>
   <depend>urdf</depend>
