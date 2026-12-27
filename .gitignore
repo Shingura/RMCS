@@ -2,6 +2,9 @@ devel/
 log/
 build/
 install/
+log-cross-*/
+build-cross-*/
+install-cross-*/
 bin/
 lib/
 msg_gen/
@@ -52,7 +55,10 @@ qtcreator-*
 CATKIN_IGNORE
 
 # Clangd cache files
-.cache
+.cache/
+
+# VSCode configure files
+.vscode/
 
 # Hik camera log files
 MvFGSdkLog
@@ -63,10 +69,25 @@ id_rsa
 id_rsa.pub
 
 # Recording files
-record
+record/
 
-# For Develop
+# For temporary development
 develop_ws
+
+# Ignore camera cache files
+cache
+
+# Core dumps
+core.*
+
+# Local temporary backups and bag data
+.wip/
+bags/
+__pycache__/
+
+# Ignore agent files
+.agents/
+.codebuddy/
 
 # Manually cloned external packages
 rmcs_ws/src/rmcs_terminal_bridge/
